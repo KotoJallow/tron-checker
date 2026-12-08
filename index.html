@@ -209,9 +209,10 @@ function renderVerdict(addr,pr,tr,done){
     const nearest=Math.min(...tr.hits.map(h=>h.hop)),sh=tr.hits.reduce((s,h)=>s+h.share,0);
     cls=nearest<=2||sh>=0.1?'bad':'warn';title=`Tether-frozen wallet in its money trail (nearest: ${nearest} hop${nearest>1?'s':''} back)`;
     items.push(`About ${pct(sh)} of the traced incoming USDT leads back to frozen wallets.`);
-  } else if(pr.flags.some(f=>f[0]==='amb')){cls='warn';title='No frozen wallets found, but check the profile flags'}
+  } else if(!done){cls='';title='Checking… no red flags so far'}
+  else if(pr.flags.some(f=>f[0]==='amb')){cls='warn';title='No frozen wallets found, but check the profile flags'}
   if(pr.frozen===null)items.push('Freeze status could not be read for this address.');
-  if(!done)items.push('Trace still running…');
+  if(!done)items.push(`Trace still running (hop ${tr.levels.length} of the limit). The result can still change.`);
   else items.push(`Traced ${tr.levels.length} hop${tr.levels.length===1?'':'s'} back, ${tr.levels.reduce((s,l)=>s+l.length,0)} wallets checked.`);
   return `<section><div class="verdict ${cls}"><h3>${esc(title)}</h3><ul>${items.map(i=>`<li>${esc(i)}</li>`).join('')}</ul></div></section>`;
 }
