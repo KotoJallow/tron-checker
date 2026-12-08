@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TRON Wallet Checker</title>
+<meta name="description" content="Paste a TRON address to see its USDT wallet profile, check whether Tether has frozen it, and trace where its USDT came from up to 15 hops back.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical compliance datasheet. IDEA: an engineering datasheet for one wallet.
+   PICTURE: the hop-by-hop money trail. COLOUR/TYPE: cobalt strip, white, black; Space Grotesk + Inter.
+   LAYOUT: narrow title strip, one calm column of exact panels. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e9ecf5);--mut:light-dark(#5b6170,#9aa1b5);
+--line:light-dark(#dfe3ee,#232a40);--zone:light-dark(#eef2ff,#121831);--co:#1240e0;--red:light-dark(#c4161c,#ff6b6b);--amb:light-dark(#a15c00,#ffb547);--ok:light-dark(#0f7a3d,#4cd486)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;line-height:1.1;margin:0}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px}
+a{color:light-dark(#1240e0,#7d9bff)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.strip{background:var(--co);color:#fff;padding:18px 0 16px}
+.strip h1{font-size:clamp(24px,6vw,34px)}
+.strip p{margin:4px 0 0;opacity:.85;font-size:15px}
+</style>
+<header class="strip"><div class="wrap"><h1>TRON Wallet Checker</h1><p>USDT profile, Tether-freeze check and backward money trail.</p></div></header>
+
+<style>
+form{display:grid;gap:12px;padding:18px 0;border-bottom:1px solid var(--line)}
+label{font-size:14px;color:var(--mut);display:grid;gap:4px}
+input,select{font:16px Inter,sans-serif;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-height:44px;width:100%}
+input:focus,select:focus,button:focus{outline:3px solid #7d9bff;outline-offset:1px}
+.row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+button{font:600 16px Inter,sans-serif;min-height:48px;border:0;border-radius:8px;background:var(--co);color:#fff;cursor:pointer}
+button:disabled{opacity:.5}
+details.key summary{cursor:pointer;color:var(--mut);font-size:14px;min-height:32px}
+.hint{font-size:13px;color:var(--mut);margin:0}
+</style>
+<main class="wrap">
+<form id="f">
+  <label>TRON address<input id="addr" class="mono" placeholder="T…" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+  <div class="row">
+    <label>Hops back<input id="hops" type="number" min="1" max="15" value="15"></label>
+    <label>Wallets per hop<input id="beam" type="number" min="1" max="8" value="4"></label>
+    <label>Senders per wallet<input id="branch" type="number" min="1" max="6" value="3"></label>
+  </div>
+  <details class="key"><summary>TronGrid API key (optional, makes it much faster)</summary>
+    <label style="margin-top:6px">Key<input id="key" class="mono" autocomplete="off" spellcheck="false" placeholder="Free from trongrid.io"></label>
+    <p class="hint">Saved only in this browser. Without a key TronGrid limits speed, so a 15-hop trace can take a few minutes.</p>
+  </details>
+  <button id="go" type="submit">Check wallet</button>
+  <p class="hint" id="status" aria-live="polite"></p>
+</form>
+
+<style>
+section{padding:20px 0;border-bottom:1px solid var(--line)}
+section h2{font-size:22px;margin-bottom:12px}
+.verdict{border-radius:10px;padding:16px;background:var(--zone);border-left:6px solid var(--mut)}
+.verdict.bad{border-color:var(--red)}.verdict.warn{border-color:var(--amb)}.verdict.good{border-color:var(--ok)}
+.verdict h3{font-size:20px;margin-bottom:6px}
+.verdict ul{margin:6px 0 0;padding-left:20px}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.stat{background:var(--bg);padding:10px 12px}
+.stat b{display:block;font:600 19px "Space Grotesk",sans-serif;white-space:nowrap}
+.stat span{font-size:13px;color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap}
+.hop{margin:0 0 14px}
+.hop h3{font-size:16px;color:var(--mut);margin-bottom:6px}
+.node{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.node .top{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline;justify-content:space-between}
+.node .share{font:600 17px "Space Grotesk",sans-serif;white-space:nowrap}
+.node p{margin:4px 0 0;font-size:14px;color:var(--mut)}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--zone);margin-right:4px}
+.tag.red{background:var(--red);color:#fff}.tag.amb{background:var(--amb);color:#fff}
+.flags{margin:10px 0 0;padding-left:20px}
+.empty{color:var(--mut)}
+@media(max-width:520px){.row{grid-template-columns:1fr 1fr 1fr}.row label{font-size:12px}}
+</style>
+<div id="out"><section><p class="empty">Paste an address and tap Check wallet. Results appear here: verdict, wallet profile, then the money trail hop by hop.</p></section></div>
+
+<section>
+  <h2>How to read this</h2>
+  <p class="hint" style="font-size:14px">
+  Only USDT (TRC-20) is traced; TRX transfers are ignored. "Share" is the estimated part of the checked wallet's incoming USDT that came along that path, assuming money mixes proportionally.
+  Each hop follows only the biggest senders (your "wallets per hop" and "senders per wallet" limits), so a small risky sender can be missed. Raise the limits for a deeper search.
+  Frozen status comes live from Tether's USDT contract. This tool has no scam, hack or exchange labels; "busy wallet" is a guess that an address is an exchange or service because of its very high volume.
+  It is a screening aid, not proof either way.</p>
+</section>
+</main>
+
+<script>
+{
+const USDT='TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', BASE='https://api.trongrid.io';
+const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const short=a=>a.slice(0,6)+'…'+a.slice(-5);
+const usd=n=>'$'+(n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?Math.round(n).toLocaleString('en-US'):n.toLocaleString('en-US',{maximumFractionDigits:2}));
+const pct=x=>x>=0.1?(x*100).toFixed(0)+'%':x>=0.001?(x*100).toFixed(1)+'%':'<0.1%';
+const day=ts=>{const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const link=a=>`<a class="mono" href="https://tronscan.org/#/address/${esc(a)}" target="_blank" rel="noopener">${esc(short(a))}</a>`;
+
+function validAddr(a){return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a)}
+function b58ToHex(s){let n=0n;for(const c of s){const i=B58.indexOf(c);if(i<0)throw Error('bad address');n=n*58n+BigInt(i)}let h=n.toString(16);if(h.length%2)h='0'+h;return h.slice(0,42)}
+
+let KEY='',reqs=0,last=0,setStatus=()=>{};
+try{KEY=localStorage.getItem('tgkey')||''}catch(e){}
+async function call(path,opts={}){
+  for(let i=0;i<6;i++){
+    const gap=KEY?110:350,w=last+gap-Date.now();if(w>0)await sleep(w);
+    last=Date.now();reqs++;
+    let r;
+    try{r=await fetch(BASE+path,{...opts,headers:{...(opts.headers||{}),...(KEY?{'TRON-PRO-API-KEY':KEY}:{})}})}
+    catch(e){if(i===5)throw Error('Could not reach TronGrid. Check your connection.');await sleep(1200*(i+1));continue}
+    if(r.status===429||r.status===403||r.status>=500){setStatus('TronGrid is slowing us down, waiting…');await sleep(1500*(i+1));continue}
+    if(!r.ok)throw Error('TronGrid error '+r.status);
+    return r.json();
+  }
+  throw Error('TronGrid keeps rate-limiting. Add a free API key from trongrid.io and try again.');
+}
+async function transfers(addr,{onlyTo=false,maxTs=null,pages=2}={}){
+  const out=[];let fp=null;
+  for(let p=0;p<pages;p++){
+    let q=`/v1/accounts/${addr}/transactions/trc20?limit=200&only_confirmed=true&contract_address=${USDT}`+(onlyTo?'&only_to=true':'')+(maxTs?`&max_timestamp=${maxTs}`:'')+(fp?`&fingerprint=${encodeURIComponent(fp)}`:'');
+    const j=await call(q),d=j.data||[];
+    for(const t of d){if(t.token_info&&t.token_info.address&&t.token_info.address!==USDT)continue;out.push({id:t.transaction_id,from:t.from,to:t.to,amt:Number(t.value)/1e6,ts:t.block_timestamp})}
+    fp=j.meta&&j.meta.fingerprint;if(!fp||d.length<200)break;
+  }
+  return onlyTo?out.filter(t=>t.to===addr):out;
+}
+async function isFrozen(addr){
+  try{
+    const param=b58ToHex(addr).slice(2).padStart(64,'0');
+    for(const fn of ['getBlackListStatus(address)','isBlackListed(address)']){
+      const j=await call('/wallet/triggerconstantcontract',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({owner_address:'TZ4UXDV5ZhNW7fb2AMSbgfAEZ7hWsnYS2g',contract_address:USDT,function_selector:fn,parameter:param,visible:true})});
+      const r=j.constant_result&&j.constant_result[0];if(r&&r.length===64)return /1$/.test(r);
+    }
+    return null;
+  }catch(e){return null}
+}
+async function account(addr){const j=await call('/v1/accounts/'+addr);return (j.data&&j.data[0])||null}
+
+function profile(addr,acc,txs,frozen){
+  const now=Date.now(),inT=txs.filter(t=>t.to===addr),outT=txs.filter(t=>t.from===addr);
+  const sum=a=>a.reduce((s,t)=>s+t.amt,0),inS=sum(inT),outS=sum(outT);
+  const group=(a,k)=>{const m=new Map();for(const t of a){const x=m.get(t[k])||{addr:t[k],amt:0,n:0};x.amt+=t.amt;x.n++;m.set(t[k],x)}return [...m.values()].sort((a,b)=>b.amt-a.amt)};
+  let usdtBal=0,trx=0,created=null;
+  if(acc){trx=(acc.balance||0)/1e6;created=acc.create_time||null;for(const o of acc.trc20||[])if(o[USDT])usdtBal=Number(o[USDT])/1e6}
+  const ts=txs.map(t=>t.ts),first=ts.length?Math.min(...ts):null,lastTs=ts.length?Math.max(...ts):null;
+  const ageDays=created?(now-created)/864e5:null,flags=[];
+  if(frozen)flags.push(['red','Frozen by Tether: its USDT cannot move.']);
+  if(!acc)flags.push(['amb','Address is not activated on TRON (no on-chain account yet).']);
+  if(ageDays!==null&&ageDays<30)flags.push(['amb',`New wallet: created ${Math.round(ageDays)} days ago.`]);
+  if(inS>0&&outS/inS>0.9&&usdtBal<inS*0.05)flags.push(['amb','Pass-through pattern: sends on over 90% of what it receives and keeps almost nothing.']);
+  if(acc&&trx<1&&txs.length>0)flags.push(['','Holds almost no TRX: pays fees by energy rental or a gas-free service. Common and not bad on its own.']);
+  if(txs.length>=400&&lastTs-first<3*864e5)flags.push(['','Very high volume: likely an exchange, payment service or bot wallet.']);
+  return {usdtBal,trx,created,ageDays,inS,outS,inN:inT.length,outN:outT.length,senders:group(inT,'from'),receivers:group(outT,'to'),first,lastTs,n:txs.length,flags,frozen};
+}
+
+async function trace(target,hops,beam,branch,onHop){
+  const root={addr:target,share:1,hop:0,cutoff:null,parent:null};
+  const seen=new Set([target]),levels=[],hits=[];let frontier=[root];
+  for(let h=1;h<=hops&&frontier.length;h++){
+    const cands=[];
+    for(const n of frontier){
+      if(n.frozen||n.busy)continue;
+      setStatus(`Hop ${h} of ${hops}: reading ${short(n.addr)}… (${reqs} requests)`);
+      const tx=await transfers(n.addr,{onlyTo:true,maxTs:n.cutoff,pages:2});
+      if(!tx.length)continue;
+      const span=Math.max(...tx.map(t=>t.ts))-Math.min(...tx.map(t=>t.ts));
+      if(n.hop>0&&tx.length>=400&&span<3*864e5){n.busy=true;continue}
+      const m=new Map();let total=0;
+      for(const t of tx){total+=t.amt;const x=m.get(t.from)||{addr:t.from,amt:0,n:0,first:t.ts,last:t.ts};x.amt+=t.amt;x.n++;x.first=Math.min(x.first,t.ts);x.last=Math.max(x.last,t.ts);m.set(t.from,x)}
+      if(!total)continue;
+      n.inTotal=total;n.sample=tx.length;
+      for(const s of [...m.values()].sort((a,b)=>b.amt-a.amt).slice(0,branch)){
+        if(seen.has(s.addr))continue;
+        cands.push({addr:s.addr,share:n.share*s.amt/total,pct:s.amt/total,hop:h,cutoff:s.last,parent:n,amt:s.amt,n:s.n,first:s.first,last:s.last});
+      }
+    }
+    cands.sort((a,b)=>b.share-a.share);
+    const kept=[];
+    for(const c of cands){if(seen.has(c.addr))continue;seen.add(c.addr);kept.push(c);if(kept.length>=beam)break}
+    for(const c of kept){setStatus(`Hop ${h}: freeze check ${short(c.addr)}… (${reqs} requests)`);c.frozen=await isFrozen(c.addr);if(c.frozen)hits.push(c)}
+    if(!kept.length)break;
+    levels.push(kept);frontier=kept;onHop(levels,hits);
+  }
+  return {levels,hits};
+}
+
+function chain(n){const p=[];while(n){p.unshift(n);n=n.parent}return p}
+function renderVerdict(addr,pr,tr,done){
+  let cls='good',title='No red flags found',items=[];
+  if(pr.frozen){cls='bad';title='This wallet is frozen by Tether'}
+  else if(tr.hits.length){
+    const nearest=Math.min(...tr.hits.map(h=>h.hop)),sh=tr.hits.reduce((s,h)=>s+h.share,0);
+    cls=nearest<=2||sh>=0.1?'bad':'warn';title=`Tether-frozen wallet in its money trail (nearest: ${nearest} hop${nearest>1?'s':''} back)`;
+    items.push(`About ${pct(sh)} of the traced incoming USDT leads back to frozen wallets.`);
+  } else if(pr.flags.some(f=>f[0]==='amb')){cls='warn';title='No frozen wallets found, but check the profile flags'}
+  if(pr.frozen===null)items.push('Freeze status could not be read for this address.');
+  if(!done)items.push('Trace still running…');
+  else items.push(`Traced ${tr.levels.length} hop${tr.levels.length===1?'':'s'} back, ${tr.levels.reduce((s,l)=>s+l.length,0)} wallets checked.`);
+  return `<section><div class="verdict ${cls}"><h3>${esc(title)}</h3><ul>${items.map(i=>`<li>${esc(i)}</li>`).join('')}</ul></div></section>`;
+}
+function renderProfile(addr,pr){
+  const st=(v,l)=>`<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
+  const rows=(a,head)=>a.length?`<table><thead><tr><th>${head}</th><th class="n">USDT</th><th class="n">Txs</th></tr></thead><tbody>${a.slice(0,5).map(x=>`<tr><td>${link(x.addr)}</td><td class="n">${esc(usd(x.amt))}</td><td class="n">${x.n}</td></tr>`).join('')}</tbody></table>`:'<p class="empty">None in sample.</p>';
+  return `<section><h2>Wallet profile</h2><p class="mono" style="margin:0 0 10px">${link(addr)} · ${esc(addr)}</p>
+  <div class="stats">${st(pr.frozen?'Yes':pr.frozen===false?'No':'Unknown','Frozen by Tether')}${st(pr.created?day(pr.created):'—','Created'+(pr.ageDays!==null?` (${Math.round(pr.ageDays)} days)`:''))}
+  ${st(usd(pr.usdtBal),'USDT balance')}${st(pr.trx.toLocaleString('en-US',{maximumFractionDigits:2})+' TRX','TRX balance')}
+  ${st(usd(pr.inS),`Received (${pr.inN} txs)`)}${st(usd(pr.outS),`Sent (${pr.outN} txs)`)}
+  ${st(pr.senders.length,'Unique senders')}${st(pr.receivers.length,'Unique receivers')}</div>
+  <p class="hint" style="margin-top:8px">Totals cover the latest ${pr.n} USDT transfers${pr.first?` (${day(pr.first)} to ${day(pr.lastTs)})`:''}.</p>
+  ${pr.flags.length?`<ul class="flags">${pr.flags.map(f=>`<li>${f[0]?`<span class="tag ${f[0]}">${f[0]==='red'?'Alert':'Check'}</span>`:''}${esc(f[1])}</li>`).join('')}</ul>`:''}
+  <h3 style="margin-top:16px;font-size:17px">Top senders</h3>${rows(pr.senders,'From')}
+  <h3 style="margin-top:16px;font-size:17px">Top receivers</h3>${rows(pr.receivers,'To')}</section>`;
+}
+function renderTrace(tr){
+  if(!tr.levels.length)return `<section><h2>Money trail</h2><p class="empty">No incoming USDT found to trace.</p></section>`;
+  const hits=tr.hits.length?`<h3 style="font-size:17px;margin-bottom:8px">Paths to frozen wallets</h3>${tr.hits.map(h=>`<div class="node"><p style="margin:0;color:var(--ink)">${chain(h).reverse().map(n=>link(n.addr)).join(' → ')}</p><p>${h.hop} hops · about ${pct(h.share)} of the checked wallet's inflow · last transfer on this link ${day(h.last)}</p></div>`).join('')}`:'';
+  return `<section><h2>Money trail</h2>${hits}${tr.levels.map((l,i)=>`<div class="hop"><h3>Hop ${i+1} back</h3>${l.map(n=>`<div class="node"><div class="top"><span>${link(n.addr)} ${n.frozen?'<span class="tag red">Frozen</span>':''}${n.busy?'<span class="tag">Busy wallet</span>':''}${n.frozen===null?'<span class="tag amb">Freeze unknown</span>':''}</span><span class="share">${pct(n.share)}</span></div>
+  <p>Sent ${esc(usd(n.amt))} in ${n.n} tx${n.n>1?'s':''} to ${link(n.parent.addr)} (${pct(n.pct)} of what that wallet received) · ${day(n.first)}${n.first!==n.last?' to '+day(n.last):''}</p></div>`).join('')}</div>`).join('')}</section>`;
+}
+
+let running=false;
+$('key').value=KEY;
+$('f').addEventListener('submit',async e=>{
+  e.preventDefault();if(running)return;
+  const addr=$('addr').value.trim();
+  if(!validAddr(addr)){$('status').textContent='That does not look like a TRON address (34 characters starting with T).';return}
+  KEY=$('key').value.trim();try{localStorage.setItem('tgkey',KEY)}catch(e){}
+  const clamp=(v,a,b,d)=>{v=parseInt(v,10);return isNaN(v)?d:Math.max(a,Math.min(b,v))};
+  const hops=clamp($('hops').value,1,15,15),beam=clamp($('beam').value,1,8,4),branch=clamp($('branch').value,1,6,3);
+  running=true;$('go').disabled=true;reqs=0;setStatus=t=>{$('status').textContent=t};
+  const out=$('out');
+  try{
+    setStatus('Reading wallet…');
+    const [acc,frozen]=[await account(addr),await isFrozen(addr)];
+    const txs=await transfers(addr,{pages:2});
+    const pr=profile(addr,acc,txs,frozen);
+    let tr={levels:[],hits:[]};
+    const draw=done=>{out.innerHTML=renderVerdict(addr,pr,tr,done)+renderProfile(addr,pr)+renderTrace(tr)};
+    draw(false);
+    tr=await trace(addr,hops,beam,branch,(levels,hits)=>{tr={levels,hits};draw(false)});
+    draw(true);setStatus(`Done. ${reqs} requests to TronGrid.`);
+  }catch(err){setStatus(err.message||String(err))}
+  finally{running=false;$('go').disabled=false}
+});
+}
+</script>
+</body>
+</html>
