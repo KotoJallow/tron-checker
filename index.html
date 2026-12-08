@@ -107,15 +107,18 @@ const short=a=>a.slice(0,6)+'…'+a.slice(-5);
 const usd=n=>'$'+(n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?Math.round(n).toLocaleString('en-US'):n.toLocaleString('en-US',{maximumFractionDigits:2}));
 const pct=x=>x>=0.1?(x*100).toFixed(0)+'%':x>=0.001?(x*100).toFixed(1)+'%':'<0.1%';
 const day=ts=>{const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
-const link=a=>`<a class="mono" href="https://tronscan.org/#/address/${esc(a)}" target="_blank" rel="noopener">${esc(short(a))}</a>`;
+const link=a=>`<a class="mono" href="#${esc(a)}" title="Check this wallet">${esc(short(a))}</a>`;
+const scan=a=>`<a href="https://tronscan.org/#/address/${esc(a)}" target="_blank" rel="noopener">Tronscan ↗</a>`;
 
 function validAddr(a){return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a)}
 function b58ToHex(s){let n=0n;for(const c of s){const i=B58.indexOf(c);if(i<0)throw Error('bad address');n=n*58n+BigInt(i)}let h=n.toString(16);if(h.length%2)h='0'+h;return h.slice(0,42)}
 
 let KEY='',reqs=0,last=0,setStatus=()=>{};
 try{KEY=localStorage.getItem('tgkey')||''}catch(e){}
+let abort=false;const ABORT='aborted';
 async function call(path,opts={}){
   for(let i=0;i<6;i++){
+    if(abort)throw Error(ABORT);
     const gap=KEY?110:350,w=last+gap-Date.now();if(w>0)await sleep(w);
     last=Date.now();reqs++;
     let r;
@@ -146,7 +149,7 @@ async function isFrozen(addr){
       const r=j.constant_result&&j.constant_result[0];if(r&&r.length===64)return /1$/.test(r);
     }
     return null;
-  }catch(e){return null}
+  }catch(e){if(e.message===ABORT)throw e;return null}
 }
 async function account(addr){const j=await call('/v1/accounts/'+addr);return (j.data&&j.data[0])||null}
 
@@ -215,7 +218,7 @@ function renderVerdict(addr,pr,tr,done){
 function renderProfile(addr,pr){
   const st=(v,l)=>`<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
   const rows=(a,head)=>a.length?`<table><thead><tr><th>${head}</th><th class="n">USDT</th><th class="n">Txs</th></tr></thead><tbody>${a.slice(0,5).map(x=>`<tr><td>${link(x.addr)}</td><td class="n">${esc(usd(x.amt))}</td><td class="n">${x.n}</td></tr>`).join('')}</tbody></table>`:'<p class="empty">None in sample.</p>';
-  return `<section><h2>Wallet profile</h2><p class="mono" style="margin:0 0 10px">${link(addr)} · ${esc(addr)}</p>
+  return `<section><h2>Wallet profile</h2><p class="mono" style="margin:0 0 10px">${esc(addr)} · ${scan(addr)}</p>
   <div class="stats">${st(pr.frozen?'Yes':pr.frozen===false?'No':'Unknown','Frozen by Tether')}${st(pr.created?day(pr.created):'—','Created'+(pr.ageDays!==null?` (${Math.round(pr.ageDays)} days)`:''))}
   ${st(usd(pr.usdtBal),'USDT balance')}${st(pr.trx.toLocaleString('en-US',{maximumFractionDigits:2})+' TRX','TRX balance')}
   ${st(usd(pr.inS),`Received (${pr.inN} txs)`)}${st(usd(pr.outS),`Sent (${pr.outN} txs)`)}
@@ -234,18 +237,18 @@ function renderTrace(tr){
 
 let running=false;
 $('key').value=KEY;
-$('f').addEventListener('submit',async e=>{
-  e.preventDefault();if(running)return;
-  const addr=$('addr').value.trim();
-  if(!validAddr(addr)){$('status').textContent='That does not look like a TRON address (34 characters starting with T).';return}
+const clamp=(v,a,b,d)=>{v=parseInt(v,10);return isNaN(v)?d:Math.max(a,Math.min(b,v))};
+async function check(addr){
+  if(running){abort=true;while(running)await sleep(50)}
+  abort=false;
+  $('addr').value=addr;
   KEY=$('key').value.trim();try{localStorage.setItem('tgkey',KEY)}catch(e){}
-  const clamp=(v,a,b,d)=>{v=parseInt(v,10);return isNaN(v)?d:Math.max(a,Math.min(b,v))};
   const hops=clamp($('hops').value,1,15,15),beam=clamp($('beam').value,1,8,4),branch=clamp($('branch').value,1,6,3);
-  running=true;$('go').disabled=true;reqs=0;setStatus=t=>{$('status').textContent=t};
-  const out=$('out');
+  running=true;reqs=0;setStatus=t=>{$('status').textContent=t};
+  const out=$('out');out.innerHTML='';window.scrollTo(0,0);
   try{
     setStatus('Reading wallet…');
-    const [acc,frozen]=[await account(addr),await isFrozen(addr)];
+    const acc=await account(addr),frozen=await isFrozen(addr);
     const txs=await transfers(addr,{pages:2});
     const pr=profile(addr,acc,txs,frozen);
     let tr={levels:[],hits:[]};
@@ -253,9 +256,18 @@ $('f').addEventListener('submit',async e=>{
     draw(false);
     tr=await trace(addr,hops,beam,branch,(levels,hits)=>{tr={levels,hits};draw(false)});
     draw(true);setStatus(`Done. ${reqs} requests to TronGrid.`);
-  }catch(err){setStatus(err.message||String(err))}
-  finally{running=false;$('go').disabled=false}
+  }catch(err){if(err.message!==ABORT)setStatus(err.message||String(err))}
+  finally{running=false}
+}
+function fromHash(){const a=decodeURIComponent(location.hash.slice(1)).trim();if(validAddr(a))check(a)}
+$('f').addEventListener('submit',e=>{
+  e.preventDefault();
+  const addr=$('addr').value.trim();
+  if(!validAddr(addr)){$('status').textContent='That does not look like a TRON address (34 characters starting with T).';return}
+  if(location.hash.slice(1)===addr)check(addr);else location.hash=addr;
 });
+window.addEventListener('hashchange',fromHash);
+fromHash();
 }
 </script>
 </body>
