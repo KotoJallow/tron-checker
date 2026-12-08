@@ -39,6 +39,9 @@ input:focus,select:focus,button:focus{outline:3px solid #7d9bff;outline-offset:1
 .row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 button{font:600 16px Inter,sans-serif;min-height:48px;border:0;border-radius:8px;background:var(--co);color:#fff;cursor:pointer}
 button:disabled{opacity:.5}
+.btns{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+#stop{background:var(--red);padding:0 22px}
+#stop[hidden]{display:none}
 details.key summary{cursor:pointer;color:var(--mut);font-size:14px;min-height:32px}
 .hint{font-size:13px;color:var(--mut);margin:0}
 </style>
@@ -46,7 +49,7 @@ details.key summary{cursor:pointer;color:var(--mut);font-size:14px;min-height:32
 <form id="f">
   <label>TRON address<input id="addr" class="mono" placeholder="T…" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
   <div class="row">
-    <label>Hops back<input id="hops" type="number" min="1" max="15" value="15"></label>
+    <label>Hops back<input id="hops" type="number" min="1" max="15" value="3"></label>
     <label>Wallets per hop<input id="beam" type="number" min="1" max="8" value="4"></label>
     <label>Senders per wallet<input id="branch" type="number" min="1" max="6" value="3"></label>
   </div>
@@ -54,7 +57,7 @@ details.key summary{cursor:pointer;color:var(--mut);font-size:14px;min-height:32
     <label style="margin-top:6px">Key<input id="key" class="mono" autocomplete="off" spellcheck="false" placeholder="Free from trongrid.io"></label>
     <p class="hint">Saved only in this browser. Without a key TronGrid limits speed, so a 15-hop trace can take a few minutes.</p>
   </details>
-  <button id="go" type="submit">Check wallet</button>
+  <div class="btns"><button id="go" type="submit">Check wallet</button><button id="stop" type="button" hidden>Stop</button></div>
   <p class="hint" id="status" aria-live="polite"></p>
 </form>
 
@@ -115,18 +118,20 @@ function b58ToHex(s){let n=0n;for(const c of s){const i=B58.indexOf(c);if(i<0)th
 
 let KEY='',reqs=0,last=0,setStatus=()=>{};
 try{KEY=localStorage.getItem('tgkey')||''}catch(e){}
-let abort=false;const ABORT='aborted';
+let abort=false,ctl=null;const ABORT='aborted';
+const nap=async ms=>{const end=Date.now()+ms;while(Date.now()<end){if(abort)throw Error(ABORT);await sleep(Math.min(100,end-Date.now()))}};
 async function call(path,opts={}){
   for(let i=0;i<6;i++){
     if(abort)throw Error(ABORT);
-    const gap=KEY?110:350,w=last+gap-Date.now();if(w>0)await sleep(w);
+    const gap=KEY?110:350,w=last+gap-Date.now();if(w>0)await nap(w);
     last=Date.now();reqs++;
     let r;
-    try{r=await fetch(BASE+path,{...opts,headers:{...(opts.headers||{}),...(KEY?{'TRON-PRO-API-KEY':KEY}:{})}})}
-    catch(e){if(i===5)throw Error('Could not reach TronGrid. Check your connection.');await sleep(1200*(i+1));continue}
-    if(r.status===429||r.status===403||r.status>=500){setStatus('TronGrid is slowing us down, waiting…');await sleep(1500*(i+1));continue}
+    ctl=new AbortController();
+    try{r=await fetch(BASE+path,{...opts,signal:ctl.signal,headers:{...(opts.headers||{}),...(KEY?{'TRON-PRO-API-KEY':KEY}:{})}})}
+    catch(e){if(abort)throw Error(ABORT);if(i===5)throw Error('Could not reach TronGrid. Check your connection.');await nap(1200*(i+1));continue}
+    if(r.status===429||r.status===403||r.status>=500){setStatus('TronGrid is slowing us down, waiting…');await nap(1500*(i+1));continue}
     if(!r.ok)throw Error('TronGrid error '+r.status);
-    return r.json();
+    try{return await r.json()}catch(e){if(abort)throw Error(ABORT);throw e}
   }
   throw Error('TronGrid keeps rate-limiting. Add a free API key from trongrid.io and try again.');
 }
@@ -209,10 +214,12 @@ function renderVerdict(addr,pr,tr,done){
     const nearest=Math.min(...tr.hits.map(h=>h.hop)),sh=tr.hits.reduce((s,h)=>s+h.share,0);
     cls=nearest<=2||sh>=0.1?'bad':'warn';title=`Tether-frozen wallet in its money trail (nearest: ${nearest} hop${nearest>1?'s':''} back)`;
     items.push(`About ${pct(sh)} of the traced incoming USDT leads back to frozen wallets.`);
-  } else if(!done){cls='';title='Checking… no red flags so far'}
+  } else if(done==='stopped'){cls='warn';title='Stopped: no red flags in the part that was checked'}
+  else if(!done){cls='';title='Checking… no red flags so far'}
   else if(pr.flags.some(f=>f[0]==='amb')){cls='warn';title='No frozen wallets found, but check the profile flags'}
   if(pr.frozen===null)items.push('Freeze status could not be read for this address.');
-  if(!done)items.push(`Trace still running (hop ${tr.levels.length} of the limit). The result can still change.`);
+  if(done==='stopped')items.push(`You stopped the check after ${tr.levels.length} hop${tr.levels.length===1?'':'s'}. This is not a full check.`);
+  else if(!done)items.push(`Trace still running (hop ${tr.levels.length} of the limit). The result can still change.`);
   else items.push(`Traced ${tr.levels.length} hop${tr.levels.length===1?'':'s'} back, ${tr.levels.reduce((s,l)=>s+l.length,0)} wallets checked.`);
   return `<section><div class="verdict ${cls}"><h3>${esc(title)}</h3><ul>${items.map(i=>`<li>${esc(i)}</li>`).join('')}</ul></div></section>`;
 }
@@ -239,27 +246,32 @@ function renderTrace(tr){
 let running=false;
 $('key').value=KEY;
 const clamp=(v,a,b,d)=>{v=parseInt(v,10);return isNaN(v)?d:Math.max(a,Math.min(b,v))};
+let userStop=false;
 async function check(addr){
-  if(running){abort=true;while(running)await sleep(50)}
-  abort=false;
+  if(running){abort=true;ctl&&ctl.abort();while(running)await sleep(50)}
+  abort=false;userStop=false;
   $('addr').value=addr;
   KEY=$('key').value.trim();try{localStorage.setItem('tgkey',KEY)}catch(e){}
   const hops=clamp($('hops').value,1,15,15),beam=clamp($('beam').value,1,8,4),branch=clamp($('branch').value,1,6,3);
-  running=true;reqs=0;setStatus=t=>{$('status').textContent=t};
+  running=true;reqs=0;setStatus=t=>{$('status').textContent=t};$('stop').hidden=false;
   const out=$('out');out.innerHTML='';window.scrollTo(0,0);
+  let draw=null,tr={levels:[],hits:[]};
   try{
     setStatus('Reading wallet…');
     const acc=await account(addr),frozen=await isFrozen(addr);
     const txs=await transfers(addr,{pages:2});
     const pr=profile(addr,acc,txs,frozen);
-    let tr={levels:[],hits:[]};
-    const draw=done=>{out.innerHTML=renderVerdict(addr,pr,tr,done)+renderProfile(addr,pr)+renderTrace(tr)};
+    draw=done=>{out.innerHTML=renderVerdict(addr,pr,tr,done)+renderProfile(addr,pr)+renderTrace(tr)};
     draw(false);
-    tr=await trace(addr,hops,beam,branch,(levels,hits)=>{tr={levels,hits};draw(false)});
+    await trace(addr,hops,beam,branch,(levels,hits)=>{tr={levels,hits};draw(false)});
     draw(true);setStatus(`Done. ${reqs} requests to TronGrid.`);
-  }catch(err){if(err.message!==ABORT)setStatus(err.message||String(err))}
-  finally{running=false}
+  }catch(err){
+    if(err.message!==ABORT)setStatus(err.message||String(err));
+    else if(userStop){if(draw)draw('stopped');setStatus('Stopped.'+(draw?' Results so far are shown below.':''))}
+  }
+  finally{running=false;$('stop').hidden=true}
 }
+$('stop').addEventListener('click',()=>{if(!running)return;userStop=true;abort=true;ctl&&ctl.abort();setStatus('Stopping…')});
 function fromHash(){const a=decodeURIComponent(location.hash.slice(1)).trim();if(validAddr(a))check(a)}
 $('f').addEventListener('submit',e=>{
   e.preventDefault();
